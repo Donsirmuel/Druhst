@@ -4,12 +4,20 @@ import asyncio
 import logging
 from typing import Optional
 
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.constants import ParseMode
 from telegram.ext import Application
 
 from druhst.config import Settings
 from druhst.crypto_store import SecretCipher
 from druhst.db import DruhstDatabase
-from druhst.handlers import DruhstContext, register_handlers, sweep_wallet_to_destination
+from druhst.handlers import (
+    BOT_COMMANDS,
+    DruhstContext,
+    register_handlers,
+    sweep_wallet_to_destination,
+)
+from druhst.ui import DIVIDER, esc, short_addr
 from druhst.web3_service import DruhstWeb3Service
 
 logging.basicConfig(
@@ -32,28 +40,46 @@ async def _expiry_monitor_loop(application: Application, app_ctx: DruhstContext)
             expired_wallets = await app_ctx.db.get_newly_expired_wallets()
             for wallet in expired_wallets:
                 await app_ctx.db.update_wallet_status(wallet.id, "expired", expiry_notified=True)
-                msg_lines = [
-                    f"⏰ Druhst wallet '{wallet.label}' ({wallet.address}) has EXPIRED."
+                lines = [
+                    "⏰ <b>Druhst Wallet Expired</b>",
+                    DIVIDER,
+                    f"🏷 <b>Label:</b> <code>{esc(wallet.label)}</code>",
+                    f"📍 <b>Address:</b> <code>{esc(short_addr(wallet.address))}</code>",
                 ]
                 if wallet.auto_sweep_on_expiry:
                     summaries = await sweep_wallet_to_destination(
                         app_ctx, wallet.id, close_wallet=True
                     )
                     if summaries:
-                        msg_lines.append("Auto-sweep results:")
-                        msg_lines.extend("• " + s for s in summaries)
+                        lines.append("\n🧹 <b>Auto-sweep results:</b>")
+                        lines.extend(f"▫️ {esc(s)}" for s in summaries)
                     else:
-                        msg_lines.append("No funds to auto-sweep.")
+                        lines.append("\n<i>No balances to auto-sweep.</i>")
                 else:
-                    msg_lines.append(
-                        f"Use /sweep {wallet.label} to return funds or /extend_ttl {wallet.label} <days>."
-                    )
+                    lines.append("\nChoose an action below:")
 
-                notice = "\n".join(msg_lines)
-                logger.info(notice)
+                kb = InlineKeyboardMarkup(
+                    [
+                        [
+                            InlineKeyboardButton("🧹 Sweep & Close", callback_data=f"sw:ask:{wallet.id}"),
+                            InlineKeyboardButton("⏳ Extend TTL", callback_data=f"ext:menu:{wallet.id}"),
+                        ],
+                        [
+                            InlineKeyboardButton("👛 Open Wallet", callback_data=f"w:view:{wallet.id}"),
+                            InlineKeyboardButton("🏠 Home", callback_data="nav:home"),
+                        ],
+                    ]
+                )
+                notice = "\n".join(lines)
+                logger.info("Wallet %s expired.", wallet.label)
                 for admin_id in app_ctx.settings.admin_user_ids:
                     try:
-                        await application.bot.send_message(chat_id=admin_id, text=notice)
+                        await application.bot.send_message(
+                            chat_id=admin_id,
+                            text=notice,
+                            parse_mode=ParseMode.HTML,
+                            reply_markup=kb,
+                        )
                     except Exception as exc:
                         logger.warning("Could not notify admin %s: %s", admin_id, exc)
         except asyncio.CancelledError:
@@ -78,6 +104,10 @@ def build_application(settings: Settings) -> Application:
     async def post_init(application: Application) -> None:
         nonlocal monitor_task
         await db.initialize()
+        try:
+            await application.bot.set_my_commands(BOT_COMMANDS)
+        except Exception as exc:
+            logger.warning("Could not register Telegram command menu: %s", exc)
         monitor_task = asyncio.create_task(_expiry_monitor_loop(application, app_ctx))
 
     async def post_shutdown(application: Application) -> None:

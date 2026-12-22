@@ -16,6 +16,21 @@ A Python Telegram bot for **BNB Smart Chain (BSC)** that manages a central Treas
 
 ---
 
+## Sleek Inline Menu UX
+
+Send `/start` or `/menu` to open the live **Druhst Control Center** — zero command-typing required:
+
+- **In-place navigation:** Every button edits the active card smoothly with instant spinner dismissal, `◀️ Back`, and `🏠 Home` controls.
+- **Guided wizards:** Tap `✨ Create Wallet`, `💸 Fund Wallet`, `📤 Send Funds`, `🧹 Sweep / Close`, `🎨 Branding`, or `🔍 Verify Card` to step through pill buttons, quick amount presets (`0.005`–`0.1 BNB`, `💯 Send ALL`), and confirmation cards.
+- **Filterable, paginated wallet browser:** Switch between `All`, `🟢 Active`, `⏰ Exp`, and `🔒 Closed` with one tap.
+- **Interactive expiry alerts:** Expired wallet notifications arrive with direct `🧹 Sweep & Close`, `⏳ Extend TTL`, and `👛 Open Wallet` buttons.
+- **Public 2-party portal:** Non-admin users get a clean `🔍 Verify Escrow Wallet` + `ℹ️ How Druhst Works` view without exposing admin controls or other wallets.
+- **Native `/` command menu:** Registered automatically on startup via `set_my_commands`.
+
+All slash commands continue to work alongside the buttons for power users.
+
+---
+
 ## Project Layout
 
 ```
@@ -26,9 +41,10 @@ druhst-bot/
 │   ├── vanity.py        # Fast coincurve (libsecp256k1) EOA prefix/suffix generator
 │   ├── db.py            # Async SQLite wallet registry, expiry & transaction ledger
 │   ├── web3_service.py  # BSC Web3 wrapper (PoA middleware, BNB/BEP-20 send/all)
-│   ├── handlers.py      # DruhstBot Telegram commands (admin-gated + public /verify)
-│   └── main.py          # Entrypoint & background expiry monitor loop
-├── tests/               # Pytest suite (vanity, 2-of-2 shares, crypto, DB, amounts)
+│   ├── ui.py            # Modern emoji cards, badges, pagination & inline keyboards
+│   ├── handlers.py      # Inline callbacks, guided wizards & slash commands
+│   └── main.py          # Entrypoint, command menu & interactive expiry alerts
+├── tests/               # Pytest suite (vanity, 2-of-2 shares, crypto, DB, UI)
 ├── requirements.txt
 ├── pyproject.toml
 └── .env.example
