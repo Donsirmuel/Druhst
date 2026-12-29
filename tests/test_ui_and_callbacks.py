@@ -17,11 +17,13 @@ from druhst.ui import (
     public_home_card,
     public_home_kb,
     public_info_card,
+    settings_kb,
     verify_card,
     verify_kb,
     wallet_detail_card,
     wallet_detail_kb,
     wallet_list_kb,
+    wallet_more_kb,
 )
 
 
@@ -80,7 +82,10 @@ def test_all_keyboards_have_valid_callback_data() -> None:
 
     _assert_valid_callbacks(public_home_kb())
     _assert_valid_callbacks(admin_home_kb())
+    _assert_valid_callbacks(settings_kb())
     _assert_valid_callbacks(wallet_detail_kb(w, 97))
+    _assert_valid_callbacks(wallet_more_kb(w))
+    assert len(admin_home_kb().inline_keyboard) == 2  # ultra-clean 4-button home grid
     _assert_valid_callbacks(verify_kb(w, 97, is_admin=True))
     _assert_valid_callbacks(verify_kb(w, 97, is_admin=False))
     _assert_valid_callbacks(asset_picker_kb(w.id, ["USDT", "USDC"], "f:a", f"w:view:{w.id}"))
@@ -117,7 +122,7 @@ def test_cards_include_anti_poison_warning_and_content() -> None:
         expired_cnt=1,
         closed_cnt=2,
     )
-    assert "Druhst" in home and "1.5 BNB" in home and "d7…57" in home
+    assert "Druhst" in home and "1.5 BNB" in home and "0x1111…1111" in home
 
     hist = history_card([_sample_tx(i) for i in range(1, 9)], 97, page=0)
     assert "Page 1/2" in hist and "FUND BNB" in hist

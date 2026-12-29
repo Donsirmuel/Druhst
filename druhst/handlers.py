@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
 import time
 from typing import Any, Optional
 
@@ -39,6 +40,7 @@ from druhst.ui import (
     public_home_card,
     public_home_kb,
     public_info_card,
+    settings_kb,
     short_addr,
     status_emoji,
     tx_link,
@@ -47,6 +49,7 @@ from druhst.ui import (
     wallet_detail_card,
     wallet_detail_kb,
     wallet_list_kb,
+    wallet_more_kb,
 )
 from druhst.vanity import (
     estimate_expected_attempts,
@@ -62,22 +65,12 @@ from druhst.web3_service import (
 logger = logging.getLogger(__name__)
 
 BOT_COMMANDS = [
-    BotCommand("start", "🛡️ Open Druhst menu dashboard"),
-    BotCommand("menu", "🏠 Open Druhst inline menu"),
-    BotCommand("wallets", "👛 Browse & manage escrow wallets"),
-    BotCommand("verify", "🔍 Verify an escrow wallet address"),
-    BotCommand("status", "📊 Network & Central Wallet status"),
-    BotCommand("create_wallet", "✨ Create a branded vanity wallet"),
-    BotCommand("create_mnemonic", "📝 Create a BIP-39 mnemonic wallet"),
-    BotCommand("export_key", "🔑 Export hex key / BIP-39 phrase (DM)"),
-    BotCommand("verify_key", "✅ Verify a mnemonic or hex key (DM)"),
-    BotCommand("fund_bnb", "💸 Fund wallet with BNB"),
-    BotCommand("fund_token", "💰 Fund wallet with BEP-20 token"),
-    BotCommand("send_bnb", "📤 Send BNB from escrow wallet"),
-    BotCommand("send_token", "🪙 Send BEP-20 from escrow wallet"),
-    BotCommand("sweep", "🧹 Sweep & close an escrow wallet"),
-    BotCommand("history", "📜 View transaction history"),
-    BotCommand("help", "ℹ️ Show help & commands"),
+    BotCommand("start", "🛡️ Open Druhst menu"),
+    BotCommand("wallets", "👛 View your wallets"),
+    BotCommand("create_wallet", "✨ Create a new wallet"),
+    BotCommand("verify", "🔍 Verify an address"),
+    BotCommand("status", "📊 Network & balance"),
+    BotCommand("help", "ℹ️ Quick help"),
 ]
 
 
@@ -1237,6 +1230,28 @@ async def cmd_history(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 async def _show_create_pattern_step(app_ctx: DruhstContext, msg, label: str) -> None:
     prefix, suffix = await app_ctx.get_vanity_defaults()
     def_pat = f"0x{prefix or '*'}…{suffix or '*'}"
+    ttl = f"{app_ctx.settings.default_wallet_ttl_days:g}d"
+    kb = InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton(f"🚀 Vanity Wallet ({def_pat} · {ttl})", callback_data="c:quick:hex")],
+            [InlineKeyboardButton(f"📝 Seed Phrase (12w · {ttl})", callback_data="c:quick:mn12")],
+            [
+                InlineKeyboardButton("⚙️ Customize", callback_data="c:cust"),
+                InlineKeyboardButton("❌ Cancel", callback_data="nav:home"),
+            ],
+        ]
+    )
+    await _safe_edit(
+        msg,
+        f"✨ <b>New Wallet: <code>{esc(label)}</code></b>\n{DIVIDER}\n"
+        "Pick a type to create it instantly:",
+        reply_markup=kb,
+    )
+
+
+async def _show_create_custom_step(app_ctx: DruhstContext, msg, label: str) -> None:
+    prefix, suffix = await app_ctx.get_vanity_defaults()
+    def_pat = f"0x{prefix or '*'}…{suffix or '*'}"
     kb = InlineKeyboardMarkup(
         [
             [InlineKeyboardButton(f"🎨 Vanity Default ({def_pat})", callback_data="c:pat:def")],
@@ -1245,17 +1260,16 @@ async def _show_create_pattern_step(app_ctx: DruhstContext, msg, label: str) -> 
                 InlineKeyboardButton("⚡ Random Hex Key", callback_data="c:pat:rnd"),
             ],
             [
-                InlineKeyboardButton("📝 BIP-39 (12 words)", callback_data="c:pat:mn12"),
-                InlineKeyboardButton("📝 BIP-39 (24 words)", callback_data="c:pat:mn24"),
+                InlineKeyboardButton("📝 BIP-39 (12w)", callback_data="c:pat:mn12"),
+                InlineKeyboardButton("📝 BIP-39 (24w)", callback_data="c:pat:mn24"),
             ],
-            [InlineKeyboardButton("❌ Cancel", callback_data="nav:home")],
+            [InlineKeyboardButton("◀️ Back", callback_data="c:back")],
         ]
     )
     await _safe_edit(
         msg,
-        f"✨ <b>New Wallet · Step 2/4</b>\n{DIVIDER}\n"
-        f"🏷 Label: <code>{esc(label)}</code>\n\n"
-        "Choose a vanity branding pattern (single hex private key) or a standard <b>BIP-39 seed phrase</b>:",
+        f"⚙️ <b>Customize: <code>{esc(label)}</code></b>\n{DIVIDER}\n"
+        "Choose a key type &amp; pattern:",
         reply_markup=kb,
     )
 
@@ -1483,6 +1497,20 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         )
         return
 
+    # Settings submenu
+    if data == "nav:settings":
+        _clear_flow(context)
+        prefix, suffix = await app_ctx.get_vanity_defaults()
+        pat = f"0x{prefix or '*'}…{suffix or '*'}"
+        await _safe_edit(
+            msg,
+            f"⚙️ <b>Settings</b>\n{DIVIDER}\n"
+            f"🎨 <b>Branding:</b> <code>{esc(pat)}</code>\n"
+            f"⏳ <b>Default TTL:</b> <code>{app_ctx.settings.default_wallet_ttl_days:g}</code> days",
+            reply_markup=settings_kb(),
+        )
+        return
+
     # System status
     if data == "nav:status":
         _clear_flow(context)
@@ -1520,17 +1548,86 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         )
         return
 
-    # Create wallet wizard
+    # Create wallet (simplified 2-tap flow)
     if data == "c:start":
         _set_flow(context, msg, {"step": "c_label"})
         await _safe_edit(
             msg,
-            "✨ <b>New Wallet · Step 1/4</b>\n"
-            f"{DIVIDER}\n"
-            "Reply with a short unique label for this escrow wallet\n"
-            "(e.g. <code>deal_104</code>, <code>escrow_alice</code>):",
-            reply_markup=cancel_kb("nav:home"),
+            f"✨ <b>New Wallet</b>\n{DIVIDER}\n"
+            "Type a short name (e.g. <code>deal_1</code>) or tap <b>Auto Name</b>:",
+            reply_markup=InlineKeyboardMarkup(
+                [
+                    [InlineKeyboardButton("⚡ Auto Name", callback_data="c:auto")],
+                    [InlineKeyboardButton("❌ Cancel", callback_data="nav:home")],
+                ]
+            ),
         )
+        return
+
+    if data == "c:auto":
+        label = f"deal_{secrets.token_hex(2)}"
+        while await app_ctx.db.get_wallet(label):
+            label = f"deal_{secrets.token_hex(2)}"
+        flow = {"label": label, "step": "c_pattern"}
+        _set_flow(context, msg, flow)
+        await _show_create_pattern_step(app_ctx, msg, label)
+        return
+
+    if data == "c:back":
+        flow = context.user_data.get("flow") or {}
+        if "label" not in flow:
+            await _safe_edit(msg, "Session expired.", reply_markup=admin_home_kb())
+            return
+        flow["step"] = "c_pattern"
+        _set_flow(context, msg, flow)
+        await _show_create_pattern_step(app_ctx, msg, flow["label"])
+        return
+
+    if data == "c:cust":
+        flow = context.user_data.get("flow") or {}
+        if "label" not in flow:
+            await _safe_edit(msg, "Session expired.", reply_markup=admin_home_kb())
+            return
+        _set_flow(context, msg, flow)
+        await _show_create_custom_step(app_ctx, msg, flow["label"])
+        return
+
+    if data.startswith("c:quick:"):
+        flow = context.user_data.get("flow") or {}
+        if "label" not in flow:
+            await _safe_edit(msg, "Session expired.", reply_markup=admin_home_kb())
+            return
+        label = flow["label"]
+        mode = data.split(":")[2]
+        _clear_flow(context)
+        if mode == "mn12":
+            await _execute_create_wallet(
+                app_ctx,
+                label=label,
+                prefix="",
+                suffix="",
+                ttl_days=app_ctx.settings.default_wallet_ttl_days,
+                auto_sweep=False,
+                default_dest=None,
+                admin_id=update.effective_user.id,
+                status_msg=msg,
+                key_mode="mnemonic",
+                mnemonic_words=12,
+            )
+        else:
+            p, s = await app_ctx.get_vanity_defaults()
+            await _execute_create_wallet(
+                app_ctx,
+                label=label,
+                prefix=p,
+                suffix=s,
+                ttl_days=app_ctx.settings.default_wallet_ttl_days,
+                auto_sweep=False,
+                default_dest=None,
+                admin_id=update.effective_user.id,
+                status_msg=msg,
+                key_mode="hex",
+            )
         return
 
     if data.startswith("c:pat:"):
@@ -1656,6 +1753,21 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             return
         text, kb = await _render_wallet_detail(app_ctx, rec)
         await _safe_edit(msg, text, reply_markup=kb)
+        return
+
+    if data.startswith("w:more:"):
+        wid = int(data.split(":")[2])
+        rec = await app_ctx.db.get_wallet_by_id(wid)
+        if not rec:
+            await _safe_edit(msg, "❌ Wallet not found.", reply_markup=admin_home_kb())
+            return
+        await _safe_edit(
+            msg,
+            f"⋯ <b>More Options · {esc(rec.label)}</b>\n{DIVIDER}\n"
+            f"📍 <code>{esc(short_addr(rec.address))}</code>\n"
+            f"⏳ {format_expiry(rec.expires_at)}",
+            reply_markup=wallet_more_kb(rec),
+        )
         return
 
     # Extend TTL

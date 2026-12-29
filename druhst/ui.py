@@ -144,18 +144,17 @@ def admin_home_card(
     expired_cnt: int,
     closed_cnt: int,
 ) -> str:
-    bal = f"<code>{esc(central_bnb)} BNB</code>" if central_bnb is not None else "<i>tap Refresh</i>"
-    pat = f"0x{prefix or '*'}…{suffix or '*'}"
+    bal = f"<code>{esc(central_bnb)} BNB</code>" if central_bnb is not None else "<i>—</i>"
     return (
-        "🛡️ <b>Druhst</b> · <i>Escrow Control Center</i>\n"
+        f"🛡️ <b>Druhst</b> · {network_badge(chain_id)}\n"
         f"{DIVIDER}\n"
-        f"🌐 {network_badge(chain_id)}\n"
-        f"🏦 <b>Central:</b> <a href=\"{addr_link(chain_id, central_address)}\">"
+        f"🏦 <b>Main:</b> <a href=\"{addr_link(chain_id, central_address)}\">"
         f"<code>{esc(short_addr(central_address))}</code></a> · {bal}\n"
-        f"🎨 <b>Branding:</b> <code>{esc(pat)}</code>\n"
-        f"👛 <b>Wallets:</b> 🟢 {active_cnt}  ⏰ {expired_cnt}  🔒 {closed_cnt}\n"
+        f"👛 <b>Active:</b> <code>{active_cnt}</code>  "
+        f"⏰ <code>{expired_cnt}</code>  "
+        f"🔒 <code>{closed_cnt}</code>\n"
         f"{DIVIDER}\n"
-        "Choose an action below:"
+        "Tap an action below:"
     )
 
 
@@ -163,25 +162,29 @@ def admin_home_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [
             [
-                InlineKeyboardButton("✨ Create Wallet", callback_data="c:start"),
+                InlineKeyboardButton("✨ New Wallet", callback_data="c:start"),
                 InlineKeyboardButton("👛 Wallets", callback_data="w:list:all:0"),
             ],
             [
-                InlineKeyboardButton("💸 Fund Wallet", callback_data="f:pick:0"),
-                InlineKeyboardButton("📤 Send Funds", callback_data="s:pick:0"),
+                InlineKeyboardButton("🔍 Verify", callback_data="ver:ask"),
+                InlineKeyboardButton("⚙️ Settings", callback_data="nav:settings"),
             ],
+        ]
+    )
+
+
+def settings_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
             [
-                InlineKeyboardButton("🔍 Verify Card", callback_data="ver:ask"),
-                InlineKeyboardButton("🧹 Sweep / Close", callback_data="sw:pick:0"),
-            ],
-            [
-                InlineKeyboardButton("📜 History", callback_data="hist:0"),
                 InlineKeyboardButton("🎨 Branding", callback_data="brand:menu"),
+                InlineKeyboardButton("📜 History", callback_data="hist:0"),
             ],
             [
-                InlineKeyboardButton("📊 System Status", callback_data="nav:status"),
+                InlineKeyboardButton("📊 Status", callback_data="nav:status"),
                 InlineKeyboardButton("🔄 Refresh", callback_data="nav:home"),
             ],
+            [InlineKeyboardButton("◀️ Back", callback_data="nav:home")],
         ]
     )
 
@@ -289,24 +292,35 @@ def wallet_detail_kb(record: VanityWalletRecord, chain_id: int) -> InlineKeyboar
     wid = record.id
     return InlineKeyboardMarkup(
         [
-            [InlineKeyboardButton("🔎 Open on BscScan", url=addr_link(chain_id, record.address))],
             [
                 InlineKeyboardButton("💸 Fund", callback_data=f"f:w:{wid}"),
                 InlineKeyboardButton("📤 Send", callback_data=f"s:w:{wid}"),
             ],
             [
+                InlineKeyboardButton("🧹 Sweep", callback_data=f"sw:ask:{wid}"),
+                InlineKeyboardButton("🔑 Key", callback_data=f"key:ask:{wid}"),
+            ],
+            [
+                InlineKeyboardButton("🔎 BscScan", url=addr_link(chain_id, record.address)),
+                InlineKeyboardButton("⋯ More", callback_data=f"w:more:{wid}"),
+            ],
+            [InlineKeyboardButton("◀️ Wallets", callback_data="w:list:all:0")],
+        ]
+    )
+
+
+def wallet_more_kb(record: VanityWalletRecord) -> InlineKeyboardMarkup:
+    wid = record.id
+    return InlineKeyboardMarkup(
+        [
+            [
                 InlineKeyboardButton("🔍 Verify Card", callback_data=f"ver:w:{wid}"),
                 InlineKeyboardButton("⏳ Extend TTL", callback_data=f"ext:menu:{wid}"),
             ],
             [
-                InlineKeyboardButton("🔑 Export Key", callback_data=f"key:ask:{wid}"),
-                InlineKeyboardButton("🧹 Sweep & Close", callback_data=f"sw:ask:{wid}"),
-            ],
-            [
                 InlineKeyboardButton("🔄 Refresh", callback_data=f"w:view:{wid}"),
-                InlineKeyboardButton("◀️ Wallets", callback_data="w:list:all:0"),
+                InlineKeyboardButton("◀️ Wallet", callback_data=f"w:view:{wid}"),
             ],
-            [InlineKeyboardButton("🏠 Home", callback_data="nav:home")],
         ]
     )
 
