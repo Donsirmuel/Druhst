@@ -41,6 +41,7 @@ class Settings:
     default_vanity_suffix: str = "57"
     default_wallet_ttl_days: float = 3.0
     expiry_check_interval_seconds: int = 60
+    credit_check_interval_seconds: int = 20
     database_path: Path = Path("data/druhst.db")
 
     @classmethod
@@ -60,6 +61,7 @@ class Settings:
             default_vanity_suffix=os.getenv("DEFAULT_VANITY_SUFFIX", "57").strip().lower(),
             default_wallet_ttl_days=float(os.getenv("DEFAULT_WALLET_TTL_DAYS", "3")),
             expiry_check_interval_seconds=int(os.getenv("EXPIRY_CHECK_INTERVAL_SECONDS", "60")),
+            credit_check_interval_seconds=int(os.getenv("CREDIT_CHECK_INTERVAL_SECONDS", "20")),
             database_path=Path(os.getenv("DATABASE_PATH", "data/druhst.db")),
         )
 

@@ -457,3 +457,32 @@ def history_kb(total_count: int, page: int, page_size: int = 6) -> InlineKeyboar
         ]
     )
     return InlineKeyboardMarkup(rows)
+
+
+def credit_alert_card(
+    wallet: VanityWalletRecord,
+    *,
+    symbol: str,
+    delta_human: str,
+    new_balance_human: str,
+) -> str:
+    return (
+        f"💰 <b>Wallet Credited!</b>\n"
+        f"{DIVIDER}\n"
+        f"🏷 <b>Wallet:</b> <code>{esc(wallet.label)}</code>\n"
+        f"📍 <b>Address:</b> <code>{esc(short_addr(wallet.address))}</code>\n"
+        f"➕ <b>Received:</b> <code>+{esc(delta_human)} {esc(symbol)}</code>\n"
+        f"💎 <b>New Balance:</b> <code>{esc(new_balance_human)} {esc(symbol)}</code>"
+    )
+
+
+def credit_alert_kb(wallet: VanityWalletRecord, chain_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("👛 Open Wallet", callback_data=f"w:view:{wallet.id}"),
+                InlineKeyboardButton("🧹 Sweep", callback_data=f"sw:ask:{wallet.id}"),
+            ],
+            [InlineKeyboardButton("🔎 View on BscScan", url=addr_link(chain_id, wallet.address))],
+        ]
+    )

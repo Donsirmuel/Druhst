@@ -108,6 +108,15 @@ class DruhstDatabase:
                     detail TEXT NOT NULL,
                     created_at INTEGER NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS wallet_balances (
+                    wallet_id INTEGER NOT NULL,
+                    asset_key TEXT NOT NULL,
+                    balance_wei TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    PRIMARY KEY (wallet_id, asset_key),
+                    FOREIGN KEY (wallet_id) REFERENCES vanity_wallets(id)
+                );
                 """
             )
             # Safe idempotent migration for existing databases
@@ -370,6 +379,45 @@ class DruhstDatabase:
                 )
                 for r in rows
             ]
+
+    async def get_monitored_wallets(self, limit: int = 200) -> List[VanityWalletRecord]:
+        """Returns active and expired (non-closed) wallets to monitor for incoming credits."""
+        async with aiosqlite.connect(self.db_path) as db:
+            db.row_factory = aiosqlite.Row
+            cur = await db.execute(
+                """
+                SELECT * FROM vanity_wallets
+                WHERE status IN ('active', 'expired')
+                ORDER BY id DESC LIMIT ?
+                """,
+                (limit,),
+            )
+            rows = await cur.fetchall()
+            return [self._row_to_wallet(r) for r in rows]
+
+    async def get_known_balance(self, wallet_id: int, asset_key: str) -> Optional[int]:
+        async with aiosqlite.connect(self.db_path) as db:
+            cur = await db.execute(
+                "SELECT balance_wei FROM wallet_balances WHERE wallet_id = ? AND asset_key = ?",
+                (wallet_id, asset_key),
+            )
+            row = await cur.fetchone()
+            return int(row[0]) if row else None
+
+    async def set_known_balance(self, wallet_id: int, asset_key: str, balance_wei: int) -> None:
+        now = int(time.time())
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute(
+                """
+                INSERT INTO wallet_balances(wallet_id, asset_key, balance_wei, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(wallet_id, asset_key) DO UPDATE SET
+                    balance_wei=excluded.balance_wei,
+                    updated_at=excluded.updated_at
+                """,
+                (wallet_id, asset_key, str(balance_wei), now),
+            )
+            await db.commit()
 
     async def log_audit(self, admin_id: Optional[int], action: str, detail: str) -> None:
         now = int(time.time())
