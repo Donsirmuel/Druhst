@@ -1,16 +1,18 @@
 # Druhst (`DruhstBot`)
 
-A Python Telegram bot for **BNB Smart Chain (BSC)** that manages a central Treasury wallet (key stored strictly in `.env`) and creates **branded vanity EOA escrow wallets** with private keys encrypted at rest, configurable holding windows (e.g., 2–7 days), 2-party transparency verification, and optional 2-of-2 split key shares.
+A Python Telegram bot for **BNB Smart Chain (BSC)** that manages a central Treasury wallet (key stored strictly in `.env`) and creates **branded vanity EOA escrow wallets** (single hexadecimal private keys) or **standard BIP-39 mnemonic wallets** (12/24-word seed phrases + derived hex keys), all encrypted at rest with configurable holding windows (e.g., 2–7 days) and 2-party transparency verification.
 
 ## Workflow
 
 1. **Central BSC Wallet (`.env`)** — Holds operational liquidity; its private key is loaded only from `CENTRAL_WALLET_PRIVATE_KEY` in `.env` (never accepted in Telegram chat).
-2. **Create Branded Vanity Wallet** — Supply prefix and/or suffix hex patterns right in chat (e.g. `/create_wallet deal_104 d7 57 3`). DruhstBot mines a real BSC EOA wallet (`coincurve` / libsecp256k1), encrypts its private key at rest with Fernet, sets a holding window (`ttl_days`), and attaches a clear anti-address-poisoning warning.
-3. **Fund from Central Wallet** — `/fund_bnb` or `/fund_token` sends BNB or BEP-20 tokens (e.g. USDT/USDC) directly into the vanity wallet.
-4. **2-Party Transparency & Optional 2-of-2 Key Shares**
+2. **Create Escrow Wallet (Vanity Hex Key or BIP-39 Mnemonic)**
+   - **Branded vanity wallet:** Supply prefix/suffix hex patterns right in chat (e.g. `/create_wallet deal_104 d7 57 3`). DruhstBot mines a real BSC EOA wallet (`coincurve` / libsecp256k1) with a **single hexadecimal private key**, encrypted at rest with Fernet.
+   - **Standard BIP-39 mnemonic wallet:** Run `/create_mnemonic seed_104 12 3` (or tap `📝 BIP-39 (12 words)` / `24 words` in the wizard) to create a standard HD wallet (`m/44'/60'/0'/0/0`) storing both the encrypted **seed phrase** and **hex private key**.
+3. **Fund from Central Wallet** — `/fund_bnb` or `/fund_token` sends BNB or BEP-20 tokens (e.g. USDT/USDC) directly into the escrow wallet.
+4. **2-Party Transparency & Standard Key Export**
    - **Open verification:** Either party can run `/verify <0x_address>` (or click the BscScan link) to confirm the wallet belongs to Druhst and see live on-chain balances—no keys required.
-   - **2-of-2 split shares:** Admins can run `/export_shares <wallet>` in a private DM to generate two XOR shares (`druhst1:...` and `druhst2:...`). Neither share alone exposes the private key; combining both recovers the exact key.
-5. **Send, Receive & Close** — While active, the vanity wallet can receive funds from anyone and send BNB or BEP-20 tokens out (`/send_bnb`, `/send_token`, supporting `all` minus exact gas). When the holding window expires, DruhstBot notifies admins (and can auto-sweep if enabled for that wallet). `/sweep` returns all remaining tokens and BNB back to the Central Wallet and closes the wallet.
+   - **Standard key export (DM only):** Admins can run `/export_key <wallet>` (or tap `🔑 Export Key`) in a private DM to reveal the **single hexadecimal private key** (and the **BIP-39 mnemonic phrase** if applicable), with a one-tap delete button. Use `/verify_key` in DM to validate a mnemonic or hex key without echoing it back.
+5. **Send, Receive & Close** — While active, the escrow wallet can receive funds from anyone and send BNB or BEP-20 tokens out (`/send_bnb`, `/send_token`, supporting `all` minus exact gas). When the holding window expires, DruhstBot notifies admins (and can auto-sweep if enabled for that wallet). `/sweep` returns all remaining tokens and BNB back to the Central Wallet and closes the wallet.
 
 > **Security notice:** Short prefix/suffix vanity patterns are **for branding/recognition only**. Attackers can run address-poisoning scripts to match the first and last few hex characters. Every Druhst wallet card reminds users to verify the **full address** on BscScan before sending funds.
 
@@ -37,14 +39,15 @@ All slash commands continue to work alongside the buttons for power users.
 druhst-bot/
 ├── druhst/
 │   ├── config.py        # .env loader & validation
-│   ├── crypto_store.py  # Fernet encryption at rest + 2-of-2 split/combine helpers
+│   ├── crypto_store.py  # Fernet encryption at rest + BIP-39 mnemonic & hex key helpers
 │   ├── vanity.py        # Fast coincurve (libsecp256k1) EOA prefix/suffix generator
 │   ├── db.py            # Async SQLite wallet registry, expiry & transaction ledger
 │   ├── web3_service.py  # BSC Web3 wrapper (PoA middleware, BNB/BEP-20 send/all)
 │   ├── ui.py            # Modern emoji cards, badges, pagination & inline keyboards
 │   ├── handlers.py      # Inline callbacks, guided wizards & slash commands
 │   └── main.py          # Entrypoint, command menu & interactive expiry alerts
-├── tests/               # Pytest suite (vanity, 2-of-2 shares, crypto, DB, UI)
+├── tests/               # Pytest suite (vanity, BIP-39/hex keys, crypto, DB, UI)
+├── TESTING.md           # Step-by-step BSC Testnet setup & test walkthrough
 ├── requirements.txt
 ├── pyproject.toml
 └── .env.example
@@ -92,12 +95,13 @@ python -m druhst.main
 | `/start`, `/help` | Admin | Overview & current config |
 | `/status` | Admin | BSC RPC health, Central Wallet balances, active/expired counts |
 | `/set_vanity <prefix\|-> <suffix\|->` | Admin | Set default hex branding prefix/suffix |
-| `/create_wallet <label> [prefix\|-] [suffix\|-] [ttl_days\|-] [dest\|-] [auto_sweep:yes\|no]` | Admin | Mine a new vanity EOA wallet with expiry window |
-| `/wallets` | Admin | List vanity wallets & status |
+| `/create_wallet <label> [prefix\|-] [suffix\|-] [ttl_days\|-] [dest\|-] [auto_sweep:yes\|no]` | Admin | Mine a new vanity EOA wallet (single hex key) with expiry window |
+| `/create_mnemonic <label> [12\|24] [ttl_days]` | Admin | Generate a standard BIP-39 mnemonic wallet (+ derived hex key) |
+| `/wallets` | Admin | List escrow wallets & status |
 | `/wallet <label_or_id_or_addr>` | Admin | Full details & live balances |
 | `/extend_ttl <label_or_id> <extra_days>` | Admin | Extend active holding period |
-| `/export_shares <label_or_id>` | Admin (DM) | Export 2-of-2 split key shares |
-| `/check_shares <share1> <share2>` | Admin (DM) | Verify shares reconstruct the wallet (deletes message, doesn't echo key) |
+| `/export_key <label_or_id>` | Admin (DM) | Export hex private key (and BIP-39 seed phrase if mnemonic wallet) |
+| `/verify_key <mnemonic_or_hex_key>` | Admin (DM) | Verify a mnemonic or hex key without echoing secrets back |
 | `/fund_bnb <label_or_id> <amount_bnb>` | Admin | Fund vanity wallet from Central Wallet |
 | `/fund_token <label_or_id> <symbol_or_addr> <amount>` | Admin | Fund BEP-20 tokens from Central Wallet |
 | `/send_bnb <label_or_id> <dest> <amount\|all> [force]` | Admin | Send BNB out from vanity wallet |

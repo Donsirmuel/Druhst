@@ -1,17 +1,31 @@
 from __future__ import annotations
 
-import hashlib
-import os
+from dataclasses import dataclass
 
 from cryptography.fernet import Fernet, InvalidToken
+from eth_account import Account
+
+# Enable eth-account's standard BIP-39 HD wallet helpers (m/44'/60'/0'/0/0).
+Account.enable_unaudited_hdwallet_features()
+
+DEFAULT_DERIVATION_PATH = "m/44'/60'/0'/0/0"
 
 
 class KeyEncryptionError(RuntimeError):
     """Raised when encrypting, decrypting, or validating sensitive wallet keys fails."""
 
 
+@dataclass(frozen=True)
+class StandardWalletMaterial:
+    address: str
+    private_key_hex: str
+    key_type: str  # "mnemonic" | "hex"
+    mnemonic: str | None = None
+    derivation_path: str | None = None
+
+
 class SecretCipher:
-    """Encrypts and decrypts vanity wallet private keys at rest using Fernet."""
+    """Encrypts and decrypts wallet private keys and BIP-39 mnemonics at rest using Fernet."""
 
     def __init__(self, master_key: str) -> None:
         if not master_key or not master_key.strip():
@@ -40,7 +54,7 @@ class SecretCipher:
             return self._fernet.decrypt(ciphertext.encode("utf-8")).decode("utf-8")
         except InvalidToken as exc:
             raise KeyEncryptionError(
-                "Failed to decrypt stored vanity key. Check MASTER_ENCRYPTION_KEY matches."
+                "Failed to decrypt stored wallet secret. Check MASTER_ENCRYPTION_KEY matches."
             ) from exc
 
 
@@ -58,49 +72,74 @@ def normalize_private_key(raw_key: str) -> str:
     return "0x" + key.lower()
 
 
-def _share_tag(privkey_bytes: bytes) -> str:
-    """Returns a 4-byte SHA-256 tag so mismatched 2-of-2 shares fail cleanly."""
-    return hashlib.sha256(b"druhst-2of2:" + privkey_bytes).hexdigest()[:8]
+def normalize_mnemonic(raw_mnemonic: str) -> str:
+    """Collapses whitespace and lowercases a BIP-39 mnemonic phrase."""
+    words = raw_mnemonic.strip().lower().split()
+    if len(words) not in (12, 15, 18, 21, 24):
+        raise ValueError("BIP-39 mnemonic must contain 12, 15, 18, 21, or 24 words.")
+    return " ".join(words)
 
 
-def split_secret_2of2(private_key_hex: str) -> tuple[str, str]:
-    """
-    Splits a private key into two information-theoretically secure 2-of-2 shares (XOR pad).
-    Neither share alone reveals any information about the private key.
-    Combining both shares recovers the exact private key.
+def generate_mnemonic_wallet(
+    num_words: int = 12,
+    account_path: str = DEFAULT_DERIVATION_PATH,
+) -> StandardWalletMaterial:
+    """Generates a standard BIP-39 mnemonic wallet and its derived hex private key."""
+    if num_words not in (12, 15, 18, 21, 24):
+        raise ValueError("num_words must be 12, 15, 18, 21, or 24.")
+    account, mnemonic = Account.create_with_mnemonic(
+        num_words=num_words,
+        account_path=account_path,
+    )
+    priv_hex = normalize_private_key(account.key.hex())
+    return StandardWalletMaterial(
+        address=account.address,
+        private_key_hex=priv_hex,
+        key_type="mnemonic",
+        mnemonic=mnemonic,
+        derivation_path=account_path,
+    )
 
-    Format:
-      druhst1:<tag>:<64-hex-bytes>
-      druhst2:<tag>:<64-hex-bytes>
-    """
-    norm = normalize_private_key(private_key_hex)
-    secret = bytes.fromhex(norm[2:])
-    pad = os.urandom(32)
-    other = bytes(a ^ b for a, b in zip(secret, pad))
-    tag = _share_tag(secret)
-    return f"druhst1:{tag}:{pad.hex()}", f"druhst2:{tag}:{other.hex()}"
+
+def wallet_from_mnemonic(
+    raw_mnemonic: str,
+    account_path: str = DEFAULT_DERIVATION_PATH,
+) -> StandardWalletMaterial:
+    """Derives an EVM/BSC wallet from an existing BIP-39 mnemonic phrase."""
+    mnemonic = normalize_mnemonic(raw_mnemonic)
+    try:
+        account = Account.from_mnemonic(mnemonic, account_path=account_path)
+    except Exception as exc:
+        raise ValueError(f"Invalid BIP-39 mnemonic phrase: {exc}") from exc
+    priv_hex = normalize_private_key(account.key.hex())
+    return StandardWalletMaterial(
+        address=account.address,
+        private_key_hex=priv_hex,
+        key_type="mnemonic",
+        mnemonic=mnemonic,
+        derivation_path=account_path,
+    )
 
 
-def combine_secret_2of2(share_one: str, share_two: str) -> str:
-    """Recombines two matching Druhst 2-of-2 shares into a normalized private key."""
-    def _parse(raw: str) -> tuple[str, str, bytes]:
-        parts = raw.strip().split(":")
-        if len(parts) != 3 or parts[0] not in ("druhst1", "druhst2"):
-            raise ValueError("Invalid share format. Expected druhst1:<tag>:<hex> or druhst2:<tag>:<hex>.")
-        tag = parts[1].lower()
-        data = bytes.fromhex(parts[2])
-        if len(data) != 32:
-            raise ValueError("Share payload must be 32 bytes.")
-        return parts[0], tag, data
+def wallet_from_private_key(raw_key: str) -> StandardWalletMaterial:
+    """Validates a single hexadecimal private key and returns its BSC address."""
+    priv_hex = normalize_private_key(raw_key)
+    account = Account.from_key(priv_hex)
+    return StandardWalletMaterial(
+        address=account.address,
+        private_key_hex=priv_hex,
+        key_type="hex",
+    )
 
-    label_a, tag_a, data_a = _parse(share_one)
-    label_b, tag_b, data_b = _parse(share_two)
-    if label_a == label_b:
-        raise ValueError("Provide one druhst1 share and one druhst2 share.")
-    if tag_a != tag_b:
-        raise ValueError("Share tags do not match — these shares belong to different wallets.")
 
-    secret = bytes(a ^ b for a, b in zip(data_a, data_b))
-    if _share_tag(secret) != tag_a:
-        raise ValueError("Share integrity check failed (corrupted share).")
-    return "0x" + secret.hex()
+def parse_key_or_mnemonic(
+    raw_input: str,
+    account_path: str = DEFAULT_DERIVATION_PATH,
+) -> StandardWalletMaterial:
+    """Accepts either a BIP-39 mnemonic phrase or a single hexadecimal private key."""
+    cleaned = raw_input.strip()
+    if not cleaned:
+        raise ValueError("Provide a BIP-39 mnemonic phrase or a 64-character hex private key.")
+    if " " in cleaned:
+        return wallet_from_mnemonic(cleaned, account_path=account_path)
+    return wallet_from_private_key(cleaned)

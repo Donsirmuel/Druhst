@@ -14,10 +14,11 @@ from web3 import Web3
 
 from druhst.config import Settings
 from druhst.crypto_store import (
+    DEFAULT_DERIVATION_PATH,
     SecretCipher,
-    combine_secret_2of2,
+    generate_mnemonic_wallet,
     normalize_private_key,
-    split_secret_2of2,
+    parse_key_or_mnemonic,
 )
 from druhst.db import DruhstDatabase, VanityWalletRecord
 from druhst.ui import (
@@ -63,15 +64,18 @@ logger = logging.getLogger(__name__)
 BOT_COMMANDS = [
     BotCommand("start", "🛡️ Open Druhst menu dashboard"),
     BotCommand("menu", "🏠 Open Druhst inline menu"),
-    BotCommand("wallets", "👛 Browse & manage vanity wallets"),
+    BotCommand("wallets", "👛 Browse & manage escrow wallets"),
     BotCommand("verify", "🔍 Verify an escrow wallet address"),
     BotCommand("status", "📊 Network & Central Wallet status"),
     BotCommand("create_wallet", "✨ Create a branded vanity wallet"),
+    BotCommand("create_mnemonic", "📝 Create a BIP-39 mnemonic wallet"),
+    BotCommand("export_key", "🔑 Export hex key / BIP-39 phrase (DM)"),
+    BotCommand("verify_key", "✅ Verify a mnemonic or hex key (DM)"),
     BotCommand("fund_bnb", "💸 Fund wallet with BNB"),
     BotCommand("fund_token", "💰 Fund wallet with BEP-20 token"),
-    BotCommand("send_bnb", "📤 Send BNB from vanity wallet"),
-    BotCommand("send_token", "🪙 Send BEP-20 from vanity wallet"),
-    BotCommand("sweep", "🧹 Sweep & close a vanity wallet"),
+    BotCommand("send_bnb", "📤 Send BNB from escrow wallet"),
+    BotCommand("send_token", "🪙 Send BEP-20 from escrow wallet"),
+    BotCommand("sweep", "🧹 Sweep & close an escrow wallet"),
     BotCommand("history", "📜 View transaction history"),
     BotCommand("help", "ℹ️ Show help & commands"),
 ]
@@ -104,6 +108,11 @@ class DruhstContext:
 
     def decrypt_wallet_key(self, record: VanityWalletRecord) -> str:
         return self.cipher.decrypt(record.encrypted_private_key)
+
+    def decrypt_wallet_mnemonic(self, record: VanityWalletRecord) -> Optional[str]:
+        if not record.encrypted_mnemonic:
+            return None
+        return self.cipher.decrypt(record.encrypted_mnemonic)
 
 
 def _ctx(context: ContextTypes.DEFAULT_TYPE) -> DruhstContext:
@@ -347,50 +356,92 @@ async def _execute_create_wallet(
     default_dest: Optional[str],
     admin_id: Optional[int],
     status_msg,
+    key_mode: str = "hex",
+    mnemonic_words: int = 12,
 ) -> None:
-    est = estimate_expected_attempts(prefix, suffix)
-    await _safe_edit(
-        status_msg,
-        "⛏️ <b>Mining Druhst Vanity Wallet…</b>\n"
-        f"{DIVIDER}\n"
-        f"• Label: <code>{esc(label)}</code>\n"
-        f"• Branding: <code>0x{esc(prefix or '*')}…{esc(suffix or '*')}</code>\n"
-        f"• Expected avg: <code>{est:,}</code> keys",
-    )
-    try:
-        mined = await asyncio.to_thread(
-            generate_vanity_wallet,
-            prefix,
-            suffix,
-            None,
-            2 if est >= 50_000 else 1,
+    if key_mode == "mnemonic":
+        await _safe_edit(
+            status_msg,
+            "📝 <b>Generating BIP-39 Mnemonic Wallet…</b>\n"
+            f"{DIVIDER}\n"
+            f"• Label: <code>{esc(label)}</code>\n"
+            f"• Seed Length: <code>{mnemonic_words} words</code>",
         )
-        encrypted_pk = app_ctx.cipher.encrypt(mined.private_key_hex)
+    else:
+        est = estimate_expected_attempts(prefix, suffix)
+        await _safe_edit(
+            status_msg,
+            "⛏️ <b>Mining Druhst Vanity Wallet…</b>\n"
+            f"{DIVIDER}\n"
+            f"• Label: <code>{esc(label)}</code>\n"
+            f"• Branding: <code>0x{esc(prefix or '*')}…{esc(suffix or '*')}</code>\n"
+            f"• Expected avg: <code>{est:,}</code> keys",
+        )
+    try:
+        encrypted_mnemonic: Optional[str] = None
+        if key_mode == "mnemonic":
+            mat = await asyncio.to_thread(generate_mnemonic_wallet, mnemonic_words)
+            address = mat.address
+            encrypted_pk = app_ctx.cipher.encrypt(mat.private_key_hex)
+            encrypted_mnemonic = app_ctx.cipher.encrypt(mat.mnemonic or "")
+            saved_prefix = ""
+            saved_suffix = ""
+            key_badge = f"BIP-39 ({mnemonic_words} words) + Hex Key"
+            mined_line = f"🧭 <b>Derivation Path:</b> <code>{esc(DEFAULT_DERIVATION_PATH)}</code>\n"
+        else:
+            est = estimate_expected_attempts(prefix, suffix)
+            mined = await asyncio.to_thread(
+                generate_vanity_wallet,
+                prefix,
+                suffix,
+                None,
+                2 if est >= 50_000 else 1,
+            )
+            address = mined.address
+            encrypted_pk = app_ctx.cipher.encrypt(mined.private_key_hex)
+            saved_prefix = mined.prefix
+            saved_suffix = mined.suffix
+            key_badge = "Single Hex Private Key"
+            mined_line = (
+                f"⚡ <b>Mined:</b> <code>{mined.attempts:,}</code> keys in "
+                f"<code>{mined.elapsed_seconds:.2f}s</code>\n"
+            )
+
         expires_at = int(time.time() + ttl_days * 86_400)
         rec = await app_ctx.db.create_wallet(
             label=label,
-            address=mined.address,
+            address=address,
             encrypted_private_key=encrypted_pk,
-            prefix=mined.prefix,
-            suffix=mined.suffix,
+            encrypted_mnemonic=encrypted_mnemonic,
+            key_type=key_mode,
+            prefix=saved_prefix,
+            suffix=saved_suffix,
             expires_at=expires_at,
             auto_sweep_on_expiry=auto_sweep,
             default_destination=default_dest,
             created_by=admin_id,
         )
         await app_ctx.db.log_audit(
-            admin_id, "create_wallet", f"id={rec.id} label={rec.label} addr={rec.address}"
+            admin_id,
+            "create_wallet",
+            f"id={rec.id} label={rec.label} type={key_mode} addr={rec.address}",
+        )
+        branding_line = (
+            f"🎨 <b>Branding:</b> <code>0x{esc(rec.prefix or '*')}…{esc(rec.suffix or '*')}</code>\n"
+            if (rec.prefix or rec.suffix)
+            else ""
         )
         text = (
-            f"✨ <b>Druhst Vanity Wallet Created</b> <i>(#{rec.id})</i>\n"
+            f"✨ <b>Druhst Escrow Wallet Created</b> <i>(#{rec.id})</i>\n"
             f"{DIVIDER}\n"
             f"🏷 <b>Label:</b> <code>{esc(rec.label)}</code>\n"
             f"📍 <b>Full Address:</b>\n<code>{esc(rec.address)}</code>\n"
-            f"🎨 <b>Branding:</b> <code>0x{esc(rec.prefix or '*')}…{esc(rec.suffix or '*')}</code>\n"
+            f"{branding_line}"
+            f"🔑 <b>Key Format:</b> {key_badge}\n"
             f"⏳ <b>Window:</b> {format_expiry(rec.expires_at)}\n"
             f"🔄 <b>Auto-sweep:</b> {'ON' if rec.auto_sweep_on_expiry else 'OFF (notify)'}\n"
-            f"🔐 <b>Key:</b> Encrypted at rest (EOA)\n"
-            f"⚡ <b>Mined:</b> <code>{mined.attempts:,}</code> keys in <code>{mined.elapsed_seconds:.2f}s</code>\n\n"
+            f"🔐 <b>Storage:</b> Encrypted at rest (EOA)\n"
+            f"{mined_line}\n"
             f"{ANTI_POISON_WARNING}"
         )
         kb = InlineKeyboardMarkup(
@@ -401,7 +452,7 @@ async def _execute_create_wallet(
                     InlineKeyboardButton("🔍 Verify Card", callback_data=f"ver:w:{rec.id}"),
                 ],
                 [
-                    InlineKeyboardButton("🔑 2-of-2 Shares", callback_data=f"sh:ask:{rec.id}"),
+                    InlineKeyboardButton("🔑 Export Key", callback_data=f"key:ask:{rec.id}"),
                     InlineKeyboardButton("👛 All Wallets", callback_data="w:list:all:0"),
                 ],
                 [InlineKeyboardButton("🏠 Home", callback_data="nav:home")],
@@ -902,36 +953,93 @@ async def cmd_extend_ttl(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     )
 
 
-async def cmd_export_shares(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def cmd_create_mnemonic(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    app_ctx = _ctx(context)
+    if not await _require_admin(update, app_ctx):
+        return
+    if not context.args:
+        await update.effective_message.reply_text(
+            "Usage: /create_mnemonic <label> [12|24] [ttl_days]\n"
+            "Example: /create_mnemonic deal_seed 12 3"
+        )
+        return
+    label = context.args[0].strip()
+    if await app_ctx.db.get_wallet(label):
+        await update.effective_message.reply_text(f"❌ A wallet named '{label}' already exists.")
+        return
+
+    num_words = 12
+    if len(context.args) >= 2:
+        try:
+            num_words = int(context.args[1])
+            if num_words not in (12, 15, 18, 21, 24):
+                raise ValueError
+        except ValueError:
+            await update.effective_message.reply_text("❌ Word count must be 12, 15, 18, 21, or 24.")
+            return
+
+    ttl_days = app_ctx.settings.default_wallet_ttl_days
+    if len(context.args) >= 3:
+        try:
+            ttl_days = float(context.args[2])
+            if ttl_days <= 0:
+                raise ValueError
+        except ValueError:
+            await update.effective_message.reply_text("❌ ttl_days must be a positive number.")
+            return
+
+    status_msg = await update.effective_message.reply_text("📝 Generating BIP-39 wallet…")
+    await _execute_create_wallet(
+        app_ctx,
+        label=label,
+        prefix="",
+        suffix="",
+        ttl_days=ttl_days,
+        auto_sweep=False,
+        default_dest=None,
+        admin_id=update.effective_user.id,
+        status_msg=status_msg,
+        key_mode="mnemonic",
+        mnemonic_words=num_words,
+    )
+
+
+async def cmd_export_key(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     app_ctx = _ctx(context)
     if not await _require_admin(update, app_ctx, private_only=True):
         return
     if not context.args:
-        await update.effective_message.reply_text("Usage: /export_shares <label_or_id>")
+        await update.effective_message.reply_text("Usage: /export_key <label_or_id>")
         return
     rec = await app_ctx.db.get_wallet(context.args[0])
     if not rec:
-        await update.effective_message.reply_text("❌ Vanity wallet not found.")
+        await update.effective_message.reply_text("❌ Escrow wallet not found.")
         return
     priv_key = app_ctx.decrypt_wallet_key(rec)
-    s1, s2 = split_secret_2of2(priv_key)
-    await app_ctx.db.log_audit(update.effective_user.id, "export_shares", f"wallet={rec.label}")
+    mnemonic = app_ctx.decrypt_wallet_mnemonic(rec)
+    await app_ctx.db.log_audit(update.effective_user.id, "export_key", f"wallet={rec.label}")
+    mnemonic_section = ""
+    if mnemonic:
+        mnemonic_section = (
+            f"\n\n<b>BIP-39 Mnemonic Phrase ({len(mnemonic.split())} words):</b>\n"
+            f"<code>{esc(mnemonic)}</code>\n"
+            f"<i>Derivation Path:</i> <code>{esc(DEFAULT_DERIVATION_PATH)}</code>"
+        )
     await update.effective_message.reply_text(
-        f"🔑 <b>2-of-2 Key Shares · {esc(rec.label)}</b>\n{DIVIDER}\n"
+        f"🔑 <b>Wallet Key Export · {esc(rec.label)}</b>\n{DIVIDER}\n"
         f"📍 <code>{esc(rec.address)}</code>\n\n"
-        f"<b>Party A Share:</b>\n<code>{esc(s1)}</code>\n\n"
-        f"<b>Party B Share:</b>\n<code>{esc(s2)}</code>\n\n"
-        "<i>• Neither share alone reveals the key.\n"
-        "• Combining both recovers the full private key.\n"
-        "• Prefer sharing the Verify Card for read-only transparency.</i>",
+        f"<b>Hex Private Key:</b>\n<code>{esc(priv_key)}</code>"
+        f"{mnemonic_section}\n\n"
+        "<i>⚠️ Anyone with this key or seed phrase has full control of the wallet. "
+        "Store it securely and delete this message once saved.</i>",
         parse_mode=ParseMode.HTML,
         reply_markup=InlineKeyboardMarkup(
-            [[InlineKeyboardButton("🗑 Hide & Delete Message", callback_data="sh:del")]]
+            [[InlineKeyboardButton("🗑 Hide & Delete Message", callback_data="key:del")]]
         ),
     )
 
 
-async def cmd_check_shares(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def cmd_verify_key(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     app_ctx = _ctx(context)
     if not await _require_admin(update, app_ctx, private_only=True):
         return
@@ -939,24 +1047,30 @@ async def cmd_check_shares(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         await update.effective_message.delete()
     except Exception:
         pass
-    if len(context.args) != 2:
+    if not context.args:
         await update.effective_chat.send_message(
-            "Usage: /check_shares <druhst1_share> <druhst2_share>"
+            "Usage: /verify_key <bip39_mnemonic_or_hex_private_key>"
         )
         return
     try:
-        priv = combine_secret_2of2(context.args[0], context.args[1])
-        addr = Account.from_key(priv).address
-        rec = await app_ctx.db.get_wallet(addr)
-        note = f"Matched: #{rec.id} ({rec.label})" if rec else "Valid key (not in DB)."
+        mat = parse_key_or_mnemonic(" ".join(context.args))
+        rec = await app_ctx.db.get_wallet(mat.address)
+        note = f"Matched: #{rec.id} ({rec.label})" if rec else "Valid key/phrase (not in DB)."
+        fmt_label = (
+            f"BIP-39 Mnemonic ({len(mat.mnemonic.split())} words)"
+            if mat.key_type == "mnemonic" and mat.mnemonic
+            else "Single Hex Private Key"
+        )
         await update.effective_chat.send_message(
-            f"✅ <b>Shares Verified</b>\n{DIVIDER}\n"
-            f"📍 <code>{esc(addr)}</code>\n{esc(note)}\n\n"
-            "<i>Your message was deleted and the raw key was not echoed.</i>",
+            f"✅ <b>Key Verified</b>\n{DIVIDER}\n"
+            f"🔑 Format: {esc(fmt_label)}\n"
+            f"📍 <code>{esc(mat.address)}</code>\n"
+            f"{esc(note)}\n\n"
+            "<i>Your message was deleted and no secret key material was echoed.</i>",
             parse_mode=ParseMode.HTML,
         )
     except Exception as exc:
-        await update.effective_chat.send_message(f"❌ Share check failed: {exc}")
+        await update.effective_chat.send_message(f"❌ Key verification failed: {exc}")
 
 
 async def cmd_fund_bnb(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1125,10 +1239,14 @@ async def _show_create_pattern_step(app_ctx: DruhstContext, msg, label: str) -> 
     def_pat = f"0x{prefix or '*'}…{suffix or '*'}"
     kb = InlineKeyboardMarkup(
         [
-            [InlineKeyboardButton(f"🎨 Use Default ({def_pat})", callback_data="c:pat:def")],
+            [InlineKeyboardButton(f"🎨 Vanity Default ({def_pat})", callback_data="c:pat:def")],
             [
                 InlineKeyboardButton("✏️ Custom Pattern", callback_data="c:pat:cust"),
-                InlineKeyboardButton("⚡ Random (Instant)", callback_data="c:pat:rnd"),
+                InlineKeyboardButton("⚡ Random Hex Key", callback_data="c:pat:rnd"),
+            ],
+            [
+                InlineKeyboardButton("📝 BIP-39 (12 words)", callback_data="c:pat:mn12"),
+                InlineKeyboardButton("📝 BIP-39 (24 words)", callback_data="c:pat:mn24"),
             ],
             [InlineKeyboardButton("❌ Cancel", callback_data="nav:home")],
         ]
@@ -1137,13 +1255,17 @@ async def _show_create_pattern_step(app_ctx: DruhstContext, msg, label: str) -> 
         msg,
         f"✨ <b>New Wallet · Step 2/4</b>\n{DIVIDER}\n"
         f"🏷 Label: <code>{esc(label)}</code>\n\n"
-        "Choose a vanity branding pattern (hex <code>0-9, a-f</code>):",
+        "Choose a vanity branding pattern (single hex private key) or a standard <b>BIP-39 seed phrase</b>:",
         reply_markup=kb,
     )
 
 
 async def _show_create_ttl_step(msg, flow: dict[str, Any]) -> None:
-    pat = f"0x{flow['prefix'] or '*'}…{flow['suffix'] or '*'}"
+    if flow.get("key_mode") == "mnemonic":
+        mode_line = f"🔑 Format: <b>BIP-39 ({flow.get('mnemonic_words', 12)} words) + Hex Key</b>"
+    else:
+        pat = f"0x{flow['prefix'] or '*'}…{flow['suffix'] or '*'}"
+        mode_line = f"🎨 Branding: <code>{esc(pat)}</code>"
     kb = InlineKeyboardMarkup(
         [
             [
@@ -1162,15 +1284,22 @@ async def _show_create_ttl_step(msg, flow: dict[str, Any]) -> None:
         msg,
         f"✨ <b>New Wallet · Step 3/4</b>\n{DIVIDER}\n"
         f"🏷 Label: <code>{esc(flow['label'])}</code>\n"
-        f"🎨 Branding: <code>{esc(pat)}</code>\n\n"
+        f"{mode_line}\n\n"
         "Select how long this escrow wallet stays active:",
         reply_markup=kb,
     )
 
 
 async def _show_create_confirm_step(msg, flow: dict[str, Any]) -> None:
-    pat = f"0x{flow['prefix'] or '*'}…{flow['suffix'] or '*'}"
-    est = estimate_expected_attempts(flow["prefix"], flow["suffix"])
+    is_mn = flow.get("key_mode") == "mnemonic"
+    if is_mn:
+        mode_line = f"🔑 <b>Format:</b> BIP-39 ({flow.get('mnemonic_words', 12)} words) + Hex Key"
+        action_label = "🚀 Create BIP-39 Wallet"
+    else:
+        pat = f"0x{flow['prefix'] or '*'}…{flow['suffix'] or '*'}"
+        est = estimate_expected_attempts(flow["prefix"], flow["suffix"])
+        mode_line = f"🎨 <b>Branding:</b> <code>{esc(pat)}</code> (~{est:,} keys avg)"
+        action_label = "🚀 Mine & Create Wallet"
     auto_sw = flow.get("auto_sweep", False)
     kb = InlineKeyboardMarkup(
         [
@@ -1184,7 +1313,7 @@ async def _show_create_confirm_step(msg, flow: dict[str, Any]) -> None:
                     callback_data="c:sw:1",
                 ),
             ],
-            [InlineKeyboardButton("🚀 Mine & Create Wallet", callback_data="c:go")],
+            [InlineKeyboardButton(action_label, callback_data="c:go")],
             [InlineKeyboardButton("❌ Cancel", callback_data="nav:home")],
         ]
     )
@@ -1192,10 +1321,10 @@ async def _show_create_confirm_step(msg, flow: dict[str, Any]) -> None:
         msg,
         f"✨ <b>New Wallet · Step 4/4 (Confirm)</b>\n{DIVIDER}\n"
         f"🏷 <b>Label:</b> <code>{esc(flow['label'])}</code>\n"
-        f"🎨 <b>Branding:</b> <code>{esc(pat)}</code> (~{est:,} keys avg)\n"
+        f"{mode_line}\n"
         f"⏳ <b>TTL:</b> <code>{flow['ttl_days']:g}</code> days\n"
         f"🔄 <b>Auto-sweep:</b> {'ON (returns to Central)' if auto_sw else 'OFF (notify only)'}\n\n"
-        "Toggle expiry behavior or tap <b>Mine &amp; Create Wallet</b>:",
+        f"Toggle expiry behavior or tap <b>{esc(action_label)}</b>:",
         reply_markup=kb,
     )
 
@@ -1412,14 +1541,28 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         choice = data.split(":")[2]
         if choice == "def":
             p, s = await app_ctx.get_vanity_defaults()
-            flow.update({"prefix": p, "suffix": s, "step": "c_ttl"})
+            flow.update({"prefix": p, "suffix": s, "key_mode": "hex", "step": "c_ttl"})
             _set_flow(context, msg, flow)
             await _show_create_ttl_step(msg, flow)
         elif choice == "rnd":
-            flow.update({"prefix": "", "suffix": "", "step": "c_ttl"})
+            flow.update({"prefix": "", "suffix": "", "key_mode": "hex", "step": "c_ttl"})
+            _set_flow(context, msg, flow)
+            await _show_create_ttl_step(msg, flow)
+        elif choice in ("mn12", "mn24"):
+            words = 12 if choice == "mn12" else 24
+            flow.update(
+                {
+                    "prefix": "",
+                    "suffix": "",
+                    "key_mode": "mnemonic",
+                    "mnemonic_words": words,
+                    "step": "c_ttl",
+                }
+            )
             _set_flow(context, msg, flow)
             await _show_create_ttl_step(msg, flow)
         elif choice == "cust":
+            flow["key_mode"] = "hex"
             flow["step"] = "c_custom_pat"
             _set_flow(context, msg, flow)
             await _safe_edit(
@@ -1479,6 +1622,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             default_dest=None,
             admin_id=update.effective_user.id,
             status_msg=msg,
+            key_mode=str(flow.get("key_mode", "hex")),
+            mnemonic_words=int(flow.get("mnemonic_words", 12)),
         )
         return
 
@@ -1558,13 +1703,13 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await _safe_edit(msg, f"✅ <b>Extended by +{extra_days:g}d!</b>\n\n" + text, reply_markup=kb)
         return
 
-    # 2-of-2 Key Shares (DM only)
-    if data.startswith("sh:ask:"):
+    # Export Key / BIP-39 Mnemonic (DM only)
+    if data.startswith("key:ask:"):
         wid = int(data.split(":")[2])
         if update.effective_chat and update.effective_chat.type != "private":
             await _safe_edit(
                 msg,
-                "🛡️ For security, 2-of-2 key shares can only be revealed in a <b>private DM</b> with DruhstBot.",
+                "🛡️ For security, private keys and seed phrases can only be revealed in a <b>private DM</b> with DruhstBot.",
                 reply_markup=cancel_kb(f"w:view:{wid}", "◀️ Back"),
             )
             return
@@ -1572,23 +1717,28 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         if not rec:
             await _safe_edit(msg, "❌ Wallet not found.", reply_markup=admin_home_kb())
             return
+        desc = (
+            "• Reveals the <b>hex private key</b> and the <b>BIP-39 mnemonic phrase</b>.\n"
+            if rec.key_type == "mnemonic" and rec.encrypted_mnemonic
+            else "• Reveals the <b>single hexadecimal private key</b> (importable in MetaMask/Trust Wallet).\n"
+        )
         kb = InlineKeyboardMarkup(
             [
-                [InlineKeyboardButton("🔓 Reveal 2-of-2 Shares", callback_data=f"sh:go:{wid}")],
+                [InlineKeyboardButton("🔓 Reveal Key Material", callback_data=f"key:go:{wid}")],
                 [InlineKeyboardButton("◀️ Cancel", callback_data=f"w:view:{wid}")],
             ]
         )
         await _safe_edit(
             msg,
-            f"🔑 <b>Export 2-of-2 Key Shares · {esc(rec.label)}</b>\n{DIVIDER}\n"
-            "• Splits the private key into two matching XOR shares (Party A &amp; Party B).\n"
-            "• Neither share alone reveals the key, but combining BOTH reconstructs it.\n"
+            f"🔑 <b>Export Key · {esc(rec.label)}</b>\n{DIVIDER}\n"
+            f"{desc}"
+            "• Anyone with this secret has full control of the wallet.\n"
             "• For read-only balance checks, share the <b>Verify Card</b> instead!",
             reply_markup=kb,
         )
         return
 
-    if data.startswith("sh:go:"):
+    if data.startswith("key:go:"):
         if update.effective_chat and update.effective_chat.type != "private":
             return
         wid = int(data.split(":")[2])
@@ -1596,25 +1746,33 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         if not rec:
             await _safe_edit(msg, "❌ Wallet not found.", reply_markup=admin_home_kb())
             return
-        s1, s2 = split_secret_2of2(app_ctx.decrypt_wallet_key(rec))
-        await app_ctx.db.log_audit(update.effective_user.id, "export_shares", f"wallet={rec.label}")
+        priv_key = app_ctx.decrypt_wallet_key(rec)
+        mnemonic = app_ctx.decrypt_wallet_mnemonic(rec)
+        await app_ctx.db.log_audit(update.effective_user.id, "export_key", f"wallet={rec.label}")
+        mnemonic_section = ""
+        if mnemonic:
+            mnemonic_section = (
+                f"\n\n<b>BIP-39 Mnemonic Phrase ({len(mnemonic.split())} words):</b>\n"
+                f"<code>{esc(mnemonic)}</code>\n"
+                f"<i>Derivation Path:</i> <code>{esc(DEFAULT_DERIVATION_PATH)}</code>"
+            )
         await _safe_edit(
             msg,
-            f"🔑 <b>2-of-2 Key Shares · {esc(rec.label)}</b>\n{DIVIDER}\n"
+            f"🔑 <b>Wallet Key Export · {esc(rec.label)}</b>\n{DIVIDER}\n"
             f"📍 <code>{esc(rec.address)}</code>\n\n"
-            f"<b>Party A Share:</b>\n<code>{esc(s1)}</code>\n\n"
-            f"<b>Party B Share:</b>\n<code>{esc(s2)}</code>\n\n"
+            f"<b>Hex Private Key:</b>\n<code>{esc(priv_key)}</code>"
+            f"{mnemonic_section}\n\n"
             "<i>Tap below to remove this sensitive message once saved.</i>",
             reply_markup=InlineKeyboardMarkup(
                 [
-                    [InlineKeyboardButton("🗑 Hide & Delete Message", callback_data="sh:del")],
+                    [InlineKeyboardButton("🗑 Hide & Delete Message", callback_data="key:del")],
                     [InlineKeyboardButton("◀️ Back to Wallet", callback_data=f"w:view:{wid}")],
                 ]
             ),
         )
         return
 
-    if data == "sh:del":
+    if data == "key:del":
         try:
             await msg.delete()
         except Exception:
@@ -2199,12 +2357,13 @@ def register_handlers(application) -> None:
     application.add_handler(CommandHandler("status", cmd_status))
     application.add_handler(CommandHandler("set_vanity", cmd_set_vanity))
     application.add_handler(CommandHandler("create_wallet", cmd_create_wallet))
+    application.add_handler(CommandHandler("create_mnemonic", cmd_create_mnemonic))
     application.add_handler(CommandHandler("wallets", cmd_wallets))
     application.add_handler(CommandHandler("wallet", cmd_wallet))
     application.add_handler(CommandHandler("verify", cmd_verify))
     application.add_handler(CommandHandler("extend_ttl", cmd_extend_ttl))
-    application.add_handler(CommandHandler("export_shares", cmd_export_shares))
-    application.add_handler(CommandHandler("check_shares", cmd_check_shares))
+    application.add_handler(CommandHandler("export_key", cmd_export_key))
+    application.add_handler(CommandHandler("verify_key", cmd_verify_key))
     application.add_handler(CommandHandler("fund_bnb", cmd_fund_bnb))
     application.add_handler(CommandHandler("fund_token", cmd_fund_token))
     application.add_handler(CommandHandler("send_bnb", cmd_send_bnb))

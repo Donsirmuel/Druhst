@@ -260,12 +260,16 @@ def wallet_detail_card(
         if record.default_destination
         else "Central Wallet"
     )
+    key_badge = (
+        "BIP-39 Seed + Hex Key" if record.key_type == "mnemonic" else "Single Hex Private Key"
+    )
     lines = [
         f"{status_emoji(record.status)} <b>{esc(record.label)}</b>  <i>(#{record.id} · {esc(record.status.upper())})</i>",
         DIVIDER,
         "📍 <b>Full Address:</b>",
         f"<code>{esc(record.address)}</code>",
         f"🎨 <b>Branding:</b> <code>{esc(pat)}</code>",
+        f"🔑 <b>Key Type:</b> {key_badge}",
         f"⏳ <b>Window:</b> {format_expiry(record.expires_at)}",
         f"🔄 <b>Auto-sweep:</b> {'ON' if record.auto_sweep_on_expiry else 'OFF (notify)'} → {dest_txt}",
         "",
@@ -295,7 +299,7 @@ def wallet_detail_kb(record: VanityWalletRecord, chain_id: int) -> InlineKeyboar
                 InlineKeyboardButton("⏳ Extend TTL", callback_data=f"ext:menu:{wid}"),
             ],
             [
-                InlineKeyboardButton("🔑 2-of-2 Shares", callback_data=f"sh:ask:{wid}"),
+                InlineKeyboardButton("🔑 Export Key", callback_data=f"key:ask:{wid}"),
                 InlineKeyboardButton("🧹 Sweep & Close", callback_data=f"sw:ask:{wid}"),
             ],
             [

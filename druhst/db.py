@@ -25,6 +25,8 @@ class VanityWalletRecord:
     expiry_notified: bool
     created_by: Optional[int]
     created_at: int
+    encrypted_mnemonic: Optional[str] = None
+    key_type: str = "hex"  # hex | mnemonic
 
 
 @dataclass(frozen=True)
@@ -67,6 +69,8 @@ class DruhstDatabase:
                     label TEXT NOT NULL UNIQUE,
                     address TEXT NOT NULL UNIQUE,
                     encrypted_private_key TEXT NOT NULL,
+                    encrypted_mnemonic TEXT,
+                    key_type TEXT NOT NULL DEFAULT 'hex',
                     prefix TEXT NOT NULL DEFAULT '',
                     suffix TEXT NOT NULL DEFAULT '',
                     status TEXT NOT NULL DEFAULT 'active',
@@ -106,6 +110,15 @@ class DruhstDatabase:
                 );
                 """
             )
+            # Safe idempotent migration for existing databases
+            cur = await db.execute("PRAGMA table_info(vanity_wallets)")
+            cols = {row[1] for row in await cur.fetchall()}
+            if "encrypted_mnemonic" not in cols:
+                await db.execute("ALTER TABLE vanity_wallets ADD COLUMN encrypted_mnemonic TEXT")
+            if "key_type" not in cols:
+                await db.execute(
+                    "ALTER TABLE vanity_wallets ADD COLUMN key_type TEXT NOT NULL DEFAULT 'hex'"
+                )
             await db.commit()
 
     async def set_kv(self, key: str, value: str) -> None:
@@ -128,11 +141,14 @@ class DruhstDatabase:
             return str(row[0]) if row else None
 
     def _row_to_wallet(self, row: aiosqlite.Row) -> VanityWalletRecord:
+        keys = set(row.keys())
         return VanityWalletRecord(
             id=int(row["id"]),
             label=str(row["label"]),
             address=str(row["address"]),
             encrypted_private_key=str(row["encrypted_private_key"]),
+            encrypted_mnemonic=row["encrypted_mnemonic"] if "encrypted_mnemonic" in keys else None,
+            key_type=str(row["key_type"]) if "key_type" in keys and row["key_type"] else "hex",
             prefix=str(row["prefix"]),
             suffix=str(row["suffix"]),
             status=str(row["status"]),
@@ -152,6 +168,8 @@ class DruhstDatabase:
         label: str,
         address: str,
         encrypted_private_key: str,
+        encrypted_mnemonic: Optional[str] = None,
+        key_type: str = "hex",
         prefix: str,
         suffix: str,
         expires_at: Optional[int],
@@ -166,16 +184,18 @@ class DruhstDatabase:
             cur = await db.execute(
                 """
                 INSERT INTO vanity_wallets (
-                    label, address, encrypted_private_key, prefix, suffix,
-                    status, expires_at, auto_sweep_on_expiry, default_destination,
-                    party_a_label, party_b_label, created_by, created_at
+                    label, address, encrypted_private_key, encrypted_mnemonic, key_type,
+                    prefix, suffix, status, expires_at, auto_sweep_on_expiry,
+                    default_destination, party_a_label, party_b_label, created_by, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     label.strip(),
                     address,
                     encrypted_private_key,
+                    encrypted_mnemonic,
+                    key_type,
                     prefix,
                     suffix,
                     expires_at,
